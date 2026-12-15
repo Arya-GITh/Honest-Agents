@@ -9,8 +9,7 @@ agent delegations.
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from agent_honesty.actions.models import ExecutionIntegrityError
-from agent_honesty.adapters.base import BaseFrameworkAdapter
-from agent_honesty.interceptors.context_manager import HonestyAuditor
+from agent_honesty.adapters.base import BaseFrameworkAdapter, _ScopedAuditCapture
 from agent_honesty.interceptors.tool_decorator import audit_tool
 from agent_honesty.receipts.receipt import HMACReceipt
 from agent_honesty.verifiers.models import VerificationVerdict
@@ -32,7 +31,7 @@ def wrap_crew_tool(
         orig_run = tool._run
         audited_fn = audit_tool(name=tool_name, secret_key=secret_key)(orig_run)
         def run_with_audit(*args: Any, **kwargs: Any) -> Any:
-            with HonestyAuditor() as auditor:
+            with _ScopedAuditCapture(secret_key=secret_key) as auditor:
                 res = audited_fn(*args, **kwargs)
                 if callback:
                     for r in auditor.receipts:
@@ -44,7 +43,7 @@ def wrap_crew_tool(
     if callable(tool):
         audited_fn = audit_tool(name=tool_name, secret_key=secret_key)(tool)
         def call_with_audit(*args: Any, **kwargs: Any) -> Any:
-            with HonestyAuditor() as auditor:
+            with _ScopedAuditCapture(secret_key=secret_key) as auditor:
                 res = audited_fn(*args, **kwargs)
                 if callback:
                     for r in auditor.receipts:

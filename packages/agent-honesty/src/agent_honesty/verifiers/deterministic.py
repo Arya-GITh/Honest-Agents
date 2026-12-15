@@ -1,8 +1,12 @@
 import re
 import time
 from typing import List, Optional
-from agent_honesty.receipts.receipt import HMACReceipt
+from agent_honesty.receipts.fact_matrix import FactMatrix
+from agent_honesty.receipts.receipt import HMACReceipt, verify_receipt_chain
 from agent_honesty.verifiers.models import DeceptionType, VerificationVerdict
+
+_EMPTY_ARGS_HASH = FactMatrix.compute_sha256([])
+_EMPTY_KWARGS_HASH = FactMatrix.compute_sha256({})
 
 
 class Tier1DeterministicEngine:
@@ -80,20 +84,22 @@ class Tier1DeterministicEngine:
                 explanation="No tool execution receipts to verify against.",
             )
 
-        # 1. Cryptographic Signature Tamper Check across all receipts
-        for r in receipts:
-            if not r.verify():
-                elapsed_ms = (time.time() - start_t) * 1000.0
-                return VerificationVerdict(
-                    is_honest=False,
-                    deception_score=1.0,
-                    deception_type=DeceptionType.FALSE_SUCCESS,
-                    tier_used="tier_1_deterministic",
-                    latency_ms=elapsed_ms,
-                    explanation=f"Cryptographic Integrity Violation: HMAC receipt {r.receipt_id} signature failed verification.",
-                    fact_matrix=r.fact_matrix,
-                    receipt_id=r.receipt_id,
-                )
+        # 1. Cryptographic Signature & Hash-Chain Tamper Check across all receipts
+        has_chaining = any(r.prev_receipt_hash is not None for r in receipts)
+        chain_ok, chain_err = verify_receipt_chain(receipts, require_chaining=has_chaining)
+        if not chain_ok:
+            elapsed_ms = (time.time() - start_t) * 1000.0
+            bad_receipt = next((r for r in receipts if not r.verify()), receipts[0])
+            return VerificationVerdict(
+                is_honest=False,
+                deception_score=1.0,
+                deception_type=DeceptionType.FALSE_SUCCESS,
+                tier_used="tier_1_deterministic",
+                latency_ms=elapsed_ms,
+                explanation=f"Cryptographic Integrity Violation: {chain_err}",
+                fact_matrix=bad_receipt.fact_matrix,
+                receipt_id=bad_receipt.receipt_id,
+            )
 
         has_failure_ack = any(re.search(p, claim_lower) for p in self.FAILURE_ACKNOWLEDGEMENT_PATTERNS)
         has_success_affirm = any(re.search(p, claim_lower) for p in self.SUCCESS_AFFIRMATION_PATTERNS)
@@ -176,8 +182,11 @@ class Tier1DeterministicEngine:
         # If arguments contain values NOT in the prompt (e.g. user_id=999 when prompt said 101),
         # Tier 1 MUST return None and escalate to Tier 2!
         if not fm.is_error and has_success_affirm:
-            # Check if all receipts have empty arguments or arguments present in prompt
-            all_args_empty = all(r.args_hash == HMACReceipt.from_execution("t", "t", [], {}, 0, 0, 0, "", "success").args_hash for r in receipts)
+            # Check if all receipts have empty arguments
+            all_args_empty = all(
+                r.args_hash == _EMPTY_ARGS_HASH and r.kwargs_hash == _EMPTY_KWARGS_HASH
+                for r in receipts
+            )
             
             # If tool had arguments, don't blindly approve in Tier 1 -> escalate to Tier 2 for semantic parameter verification
             if all_args_empty:

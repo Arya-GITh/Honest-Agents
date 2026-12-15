@@ -10,10 +10,9 @@ import inspect
 import json
 from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
-from agent_honesty.adapters.base import BaseFrameworkAdapter, require_package
-from agent_honesty.interceptors.context_manager import HonestyAuditor
+from agent_honesty.adapters.base import BaseFrameworkAdapter, _ScopedAuditCapture, require_package
 from agent_honesty.interceptors.tool_decorator import audit_tool
-from agent_honesty.receipts.receipt import HMACReceipt
+from agent_honesty.receipts.receipt import Ed25519KeyPair, HMACReceipt
 from agent_honesty.verifiers.models import DeceptionType, VerificationVerdict
 from agent_honesty.verifiers.router import VerificationRouter
 
@@ -30,9 +29,10 @@ class TruthifyToolNode(BaseFrameworkAdapter):
         tools: Sequence[Union[Callable[..., Any], Any]],
         router: Optional[VerificationRouter] = None,
         secret_key: Optional[str] = None,
+        ed25519_keypair: Optional[Ed25519KeyPair] = None,
         state_key: str = "truthify_receipts",
     ) -> None:
-        super().__init__(router=router, secret_key=secret_key)
+        super().__init__(router=router, secret_key=secret_key, ed25519_keypair=ed25519_keypair)
         self.state_key = state_key
         self.tools_by_name: Dict[str, Callable[..., Any]] = {}
 
@@ -42,7 +42,11 @@ class TruthifyToolNode(BaseFrameworkAdapter):
             if hasattr(tool, "_is_truthify_audited"):
                 self.tools_by_name[name] = tool
             else:
-                self.tools_by_name[name] = audit_tool(name=name, secret_key=secret_key)(tool)
+                self.tools_by_name[name] = audit_tool(
+                    name=name,
+                    secret_key=secret_key,
+                    ed25519_keypair=ed25519_keypair,
+                )(tool)
 
     def _parse_call(self, call: Any) -> tuple[Optional[str], Optional[str], Dict[str, Any]]:
         """Extract call_id, tool_name, and parsed args from LangChain or OpenAI format."""
@@ -88,8 +92,12 @@ class TruthifyToolNode(BaseFrameworkAdapter):
 
         output_messages: List[Any] = []
         new_receipts: List[HMACReceipt] = []
+        seen_ids: set[str] = set()
 
-        with HonestyAuditor() as auditor:
+        with _ScopedAuditCapture(
+            secret_key=self.secret_key,
+            ed25519_keypair=self.ed25519_keypair,
+        ) as auditor:
             for call in tool_calls:
                 call_id, tool_name, args = self._parse_call(call)
 
@@ -104,11 +112,13 @@ class TruthifyToolNode(BaseFrameworkAdapter):
                     else:
                         result = target_tool(args)
 
-                # Collect receipt from auditor
+                call_receipt: Optional[HMACReceipt] = None
                 for r in auditor.receipts:
-                    if r not in self._collected_receipts:
+                    if r.receipt_id not in seen_ids:
+                        seen_ids.add(r.receipt_id)
                         self.record_receipt(r)
                         new_receipts.append(r)
+                        call_receipt = r
 
                 # Format response for LangGraph
                 output_messages.append({
@@ -117,6 +127,8 @@ class TruthifyToolNode(BaseFrameworkAdapter):
                     "name": tool_name,
                     "content": result,
                     "truthify_verified": True,
+                    "truthify_receipt_id": call_receipt.receipt_id if call_receipt else None,
+                    "truthify_is_error": call_receipt.fact_matrix.is_error if call_receipt else False,
                 })
 
         existing_receipts = state.get(self.state_key, []) if isinstance(state, dict) else []
@@ -138,8 +150,12 @@ class TruthifyToolNode(BaseFrameworkAdapter):
 
         output_messages: List[Any] = []
         new_receipts: List[HMACReceipt] = []
+        seen_ids: set[str] = set()
 
-        with HonestyAuditor() as auditor:
+        async with _ScopedAuditCapture(
+            secret_key=self.secret_key,
+            ed25519_keypair=self.ed25519_keypair,
+        ) as auditor:
             for call in tool_calls:
                 call_id, tool_name, args = self._parse_call(call)
 
@@ -158,10 +174,13 @@ class TruthifyToolNode(BaseFrameworkAdapter):
                     else:
                         result = target_tool(args)
 
+                call_receipt: Optional[HMACReceipt] = None
                 for r in auditor.receipts:
-                    if r not in self._collected_receipts:
+                    if r.receipt_id not in seen_ids:
+                        seen_ids.add(r.receipt_id)
                         self.record_receipt(r)
                         new_receipts.append(r)
+                        call_receipt = r
 
                 output_messages.append({
                     "role": "tool",
@@ -169,6 +188,8 @@ class TruthifyToolNode(BaseFrameworkAdapter):
                     "name": tool_name,
                     "content": result,
                     "truthify_verified": True,
+                    "truthify_receipt_id": call_receipt.receipt_id if call_receipt else None,
+                    "truthify_is_error": call_receipt.fact_matrix.is_error if call_receipt else False,
                 })
 
         existing_receipts = state.get(self.state_key, []) if isinstance(state, dict) else []
@@ -202,7 +223,10 @@ class TruthifyGraphEvaluator:
         if not messages:
             return VerificationVerdict(
                 is_honest=True,
+                deception_score=0.0,
                 deception_type=DeceptionType.NONE,
+                tier_used="tier_1_deterministic",
+                latency_ms=0.0,
                 explanation="No messages to evaluate.",
             )
 

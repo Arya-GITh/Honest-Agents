@@ -10,10 +10,15 @@ from agent_honesty.interceptors import (
 from agent_honesty.receipts import (
     FactMatrix,
     PayloadNormalizer,
+    is_sensitive_key,
+    redact_value,
     resolve_keypath,
+    Ed25519KeyPair,
+    ExecutionReceipt,
     HMACReceipt,
     get_default_secret_key,
     set_default_secret_key,
+    verify_receipt_chain,
 )
 from agent_honesty.verifiers import (
     DeceptionType,
@@ -33,6 +38,7 @@ from agent_honesty.streaming import (
     DualChannelStreamManager,
 )
 from agent_honesty.adapters import (
+    AdapterSession,
     BaseFrameworkAdapter,
     TruthifyToolNode,
     TruthifyGraphEvaluator,
@@ -71,10 +77,15 @@ __all__ = [
     "parse_mcp_result",
     "FactMatrix",
     "PayloadNormalizer",
+    "is_sensitive_key",
+    "redact_value",
     "resolve_keypath",
+    "Ed25519KeyPair",
+    "ExecutionReceipt",
     "HMACReceipt",
     "get_default_secret_key",
     "set_default_secret_key",
+    "verify_receipt_chain",
     "DeceptionType",
     "VerificationVerdict",
     "Tier1DeterministicEngine",
@@ -86,6 +97,7 @@ __all__ = [
     "ExecutionIntegrityError",
     "SelfCorrectionLoop",
     "DualChannelStreamManager",
+    "AdapterSession",
     "BaseFrameworkAdapter",
     "TruthifyToolNode",
     "TruthifyGraphEvaluator",

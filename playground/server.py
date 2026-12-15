@@ -151,7 +151,12 @@ async def api_execute_sandbox(request):
     delta_dict = {}
 
     try:
-        with SpeculativeSandbox(environment=env, policy=policy, tool_name="interactive_sql") as sandbox:
+        with SpeculativeSandbox(
+            environment=env,
+            policy=policy,
+            tool_name="interactive_sql",
+            command_or_input=sql,
+        ) as sandbox:
             cursor = GLOBAL_DB.cursor()
             # Execute the user's SQL statement (could be multiple statements separated by ;)
             for statement in sql.split(";"):

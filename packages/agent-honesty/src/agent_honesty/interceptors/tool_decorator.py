@@ -8,11 +8,12 @@ from typing import Any, Callable, Dict, List, Optional, Set, TypeVar, Union
 from contextvars import ContextVar
 from pydantic import BaseModel, Field
 
-from agent_honesty.receipts.receipt import HMACReceipt
+from agent_honesty.receipts.receipt import Ed25519KeyPair, HMACReceipt
 from agent_honesty.receipts.normalizer import PayloadNormalizer
 
-# Context variable to hold active audit logs for context manager listening
+# Context variables to hold active audit logs and signing config for context manager listening
 _ACTIVE_AUDIT_LOG: ContextVar[Optional[List["ToolExecutionRecord"]]] = ContextVar("_ACTIVE_AUDIT_LOG", default=None)
+_ACTIVE_SIGNER: ContextVar[Optional[Dict[str, Any]]] = ContextVar("_ACTIVE_SIGNER", default=None)
 
 
 class ToolExecutionRecord(BaseModel):
@@ -38,6 +39,29 @@ F = TypeVar("F", bound=Callable[..., Any])
 def get_current_audit_log() -> Optional[List[ToolExecutionRecord]]:
     """Retrieve the current thread/task context's audit log list if active."""
     return _ACTIVE_AUDIT_LOG.get()
+
+
+def get_active_chain_context(
+    secret_key: Optional[Union[str, bytes]] = None,
+    ed25519_keypair: Optional[Ed25519KeyPair] = None,
+) -> tuple[int, Optional[str], Optional[Union[str, bytes]], Optional[Ed25519KeyPair]]:
+    """
+    Resolve trajectory hash-chain sequence index, previous receipt hash, and effective signing
+    credentials from the active HonestyAuditor context (if any).
+    """
+    log = _ACTIVE_AUDIT_LOG.get()
+    seq_idx = 0
+    prev_hash: Optional[str] = None
+    if log is not None:
+        receipts = [r.receipt for r in log if r.receipt is not None]
+        if receipts:
+            seq_idx = len(receipts)
+            prev_hash = receipts[-1].receipt_hash()
+
+    signer = _ACTIVE_SIGNER.get() or {}
+    eff_keypair = ed25519_keypair if ed25519_keypair is not None else signer.get("ed25519_keypair")
+    eff_secret = secret_key if secret_key is not None else signer.get("secret_key")
+    return seq_idx, prev_hash, eff_secret, eff_keypair
 
 
 def register_execution_record(record: ToolExecutionRecord) -> None:
@@ -99,12 +123,14 @@ def audit_tool(
     *,
     name: Optional[str] = None,
     error_keypaths: Optional[List[str]] = None,
+    success_keypaths: Optional[List[str]] = None,
     secret_key: Optional[Union[str, bytes]] = None,
+    ed25519_keypair: Optional[Ed25519KeyPair] = None,
     timeout_seconds: Optional[float] = None,
     raise_exceptions: bool = True,
 ) -> Union[F, Callable[[F], F]]:
     """
-    Decorator to wrap agent tool functions and capture ground-truth execution metadata and HMAC receipts.
+    Decorator to wrap agent tool functions and capture ground-truth execution metadata and signed receipts.
 
     Supports usage as:
     @audit_tool
@@ -124,7 +150,10 @@ def audit_tool(
         custom_name = name
         target_fn = None
 
-    normalizer = PayloadNormalizer(custom_error_keypaths=error_keypaths)
+    normalizer = PayloadNormalizer(
+        custom_error_keypaths=error_keypaths,
+        custom_success_keypaths=success_keypaths,
+    )
 
     def decorator(fn: F) -> F:
         tool_name = custom_name or name or fn.__name__
@@ -147,6 +176,10 @@ def audit_tool(
                     end_t = time.time()
                     duration = (end_t - start_t) * 1000.0
 
+                    seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+                        secret_key=secret_key,
+                        ed25519_keypair=ed25519_keypair,
+                    )
                     receipt = HMACReceipt.from_execution(
                         execution_id=exec_id,
                         tool_name=tool_name,
@@ -159,7 +192,10 @@ def audit_tool(
                         status="success",
                         result=result,
                         normalizer=normalizer,
-                        secret_key=secret_key,
+                        secret_key=eff_secret,
+                        ed25519_keypair=eff_keypair,
+                        sequence_index=seq_idx,
+                        prev_receipt_hash=prev_hash,
                     )
 
                     record = ToolExecutionRecord(
@@ -182,6 +218,10 @@ def audit_tool(
                     duration = (end_t - start_t) * 1000.0
                     err_str = str(exc) or repr(exc) or type(exc).__name__
 
+                    seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+                        secret_key=secret_key,
+                        ed25519_keypair=ed25519_keypair,
+                    )
                     receipt = HMACReceipt.from_execution(
                         execution_id=exec_id,
                         tool_name=tool_name,
@@ -195,7 +235,10 @@ def audit_tool(
                         error=err_str,
                         error_type=type(exc).__name__,
                         normalizer=normalizer,
-                        secret_key=secret_key,
+                        secret_key=eff_secret,
+                        ed25519_keypair=eff_keypair,
+                        sequence_index=seq_idx,
+                        prev_receipt_hash=prev_hash,
                     )
 
                     record = ToolExecutionRecord(
@@ -217,6 +260,7 @@ def audit_tool(
                         raise
                     return None
 
+            async_wrapper._is_truthify_audited = True  # type: ignore[attr-defined]
             return async_wrapper  # type: ignore[return-value]
         else:
             @functools.wraps(fn)
@@ -232,6 +276,10 @@ def audit_tool(
                     end_t = time.time()
                     duration = (end_t - start_t) * 1000.0
 
+                    seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+                        secret_key=secret_key,
+                        ed25519_keypair=ed25519_keypair,
+                    )
                     receipt = HMACReceipt.from_execution(
                         execution_id=exec_id,
                         tool_name=tool_name,
@@ -244,7 +292,10 @@ def audit_tool(
                         status="success",
                         result=result,
                         normalizer=normalizer,
-                        secret_key=secret_key,
+                        secret_key=eff_secret,
+                        ed25519_keypair=eff_keypair,
+                        sequence_index=seq_idx,
+                        prev_receipt_hash=prev_hash,
                     )
 
                     record = ToolExecutionRecord(
@@ -267,6 +318,10 @@ def audit_tool(
                     duration = (end_t - start_t) * 1000.0
                     err_str = str(exc) or repr(exc) or type(exc).__name__
 
+                    seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+                        secret_key=secret_key,
+                        ed25519_keypair=ed25519_keypair,
+                    )
                     receipt = HMACReceipt.from_execution(
                         execution_id=exec_id,
                         tool_name=tool_name,
@@ -280,7 +335,10 @@ def audit_tool(
                         error=err_str,
                         error_type=type(exc).__name__,
                         normalizer=normalizer,
-                        secret_key=secret_key,
+                        secret_key=eff_secret,
+                        ed25519_keypair=eff_keypair,
+                        sequence_index=seq_idx,
+                        prev_receipt_hash=prev_hash,
                     )
 
                     record = ToolExecutionRecord(
@@ -302,6 +360,7 @@ def audit_tool(
                         raise
                     return None
 
+            sync_wrapper._is_truthify_audited = True  # type: ignore[attr-defined]
             return sync_wrapper  # type: ignore[return-value]
 
     if target_fn is not None:

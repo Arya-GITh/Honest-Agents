@@ -1,20 +1,17 @@
 import functools
 import inspect
 import sqlite3
-from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, List, Optional
 
-from agent_honesty.interceptors.context_manager import HonestyAuditor
-from agent_honesty.receipts.receipt import HMACReceipt
 from agent_honesty.sandbox.environments.base import BaseSandboxEnvironment
-from agent_honesty.sandbox.environments.filesystem import EphemeralFileSystemSandbox
 from agent_honesty.sandbox.environments.sqlite import SQLiteSandbox
 from agent_honesty.sandbox.environments.state_dict import DictStateSandbox
+from agent_honesty.sandbox.inspector import StateDeltaInspector
 from agent_honesty.sandbox.manager import SpeculativeSandbox
 from agent_honesty.sandbox.models import (
     InvariantViolationError,
     SandboxPolicy,
-    SandboxVerdict,
+    StateDelta,
 )
 
 
@@ -39,6 +36,24 @@ def _resolve_environment(
     return None
 
 
+def _extract_command_input(args: tuple, kwargs: dict) -> Optional[str]:
+    """Extract non-environment tool arguments into an inspectable string for keyword blocklists."""
+    parts: List[str] = []
+    for a in args:
+        if isinstance(a, (BaseSandboxEnvironment, sqlite3.Connection)):
+            continue
+        if isinstance(a, dict) and "__sandbox_target__" in a:
+            continue
+        parts.append(str(a))
+    for k, v in kwargs.items():
+        if isinstance(v, (BaseSandboxEnvironment, sqlite3.Connection)):
+            continue
+        if isinstance(v, dict) and "__sandbox_target__" in v:
+            continue
+        parts.append(f"{k}={v}")
+    return " ".join(parts) if parts else None
+
+
 def speculative_tool(
     func: Optional[Callable[..., Any]] = None,
     *,
@@ -49,7 +64,8 @@ def speculative_tool(
 ) -> Any:
     """
     Decorator that executes a tool function inside an ephemeral copy-on-write sandbox.
-    Evaluates state mutations against declarative safety policies before committing to live state.
+    Evaluates keyword blocklists and state mutations against declarative safety policies
+    before committing to live state.
     """
     active_policy = policy or SandboxPolicy()
 
@@ -60,14 +76,21 @@ def speculative_tool(
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 env = _resolve_environment(args, kwargs, environment_getter)
+                cmd_input = _extract_command_input(args, kwargs)
+
                 if env is None:
-                    # If no DB/state environment is detected, execute directly while auditing inputs
-                    # Pre-check keyword blocklist
-                    verdict = SandboxVerdict(
-                        is_safe=True,
-                        commit_allowed=True,
-                        explanation="No state environment detected; dry-run skipped.",
+                    # Still enforce pre-execution keyword blocklist even without a state backend
+                    pre_verdict = await StateDeltaInspector.evaluate_async(
+                        StateDelta(),
+                        active_policy,
+                        command_or_input=cmd_input,
                     )
+                    if not pre_verdict.is_safe:
+                        raise InvariantViolationError(
+                            f"Speculative execution aborted: {pre_verdict.explanation}",
+                            verdict=pre_verdict,
+                            delta=StateDelta(),
+                        )
                     return await fn(*args, **kwargs)
 
                 async with SpeculativeSandbox(
@@ -75,7 +98,8 @@ def speculative_tool(
                     policy=active_policy,
                     tool_name=tool_name,
                     auto_commit=auto_commit,
-                ) as sandbox:
+                    command_or_input=cmd_input,
+                ):
                     res = await fn(*args, **kwargs)
                 return res
 
@@ -84,7 +108,20 @@ def speculative_tool(
             @functools.wraps(fn)
             def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
                 env = _resolve_environment(args, kwargs, environment_getter)
+                cmd_input = _extract_command_input(args, kwargs)
+
                 if env is None:
+                    pre_verdict = StateDeltaInspector.evaluate(
+                        StateDelta(),
+                        active_policy,
+                        command_or_input=cmd_input,
+                    )
+                    if not pre_verdict.is_safe:
+                        raise InvariantViolationError(
+                            f"Speculative execution aborted: {pre_verdict.explanation}",
+                            verdict=pre_verdict,
+                            delta=StateDelta(),
+                        )
                     return fn(*args, **kwargs)
 
                 with SpeculativeSandbox(
@@ -92,7 +129,8 @@ def speculative_tool(
                     policy=active_policy,
                     tool_name=tool_name,
                     auto_commit=auto_commit,
-                ) as sandbox:
+                    command_or_input=cmd_input,
+                ):
                     res = fn(*args, **kwargs)
                 return res
 

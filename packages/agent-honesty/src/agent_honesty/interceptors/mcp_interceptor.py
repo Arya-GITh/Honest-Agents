@@ -8,10 +8,11 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from agent_honesty.interceptors.tool_decorator import (
     ToolExecutionRecord,
     _serialize_arg,
+    get_active_chain_context,
     register_execution_record,
 )
 from agent_honesty.receipts.normalizer import PayloadNormalizer
-from agent_honesty.receipts.receipt import HMACReceipt
+from agent_honesty.receipts.receipt import Ed25519KeyPair, HMACReceipt
 
 
 def parse_mcp_result(result: Any) -> Any:
@@ -41,8 +42,18 @@ def parse_mcp_result(result: Any) -> Any:
         if combined_text:
             try:
                 parsed_json = json.loads(combined_text)
-                if isinstance(parsed_json, dict) and is_error:
-                    parsed_json.setdefault("is_error", True)
+                if isinstance(parsed_json, dict):
+                    if is_error:
+                        parsed_json = {**parsed_json}
+                        parsed_json.setdefault("is_error", True)
+                    return parsed_json
+                if is_error:
+                    return {
+                        "status": "error",
+                        "message": combined_text,
+                        "data": parsed_json,
+                        "is_error": True,
+                    }
                 return parsed_json
             except Exception:
                 pass
@@ -59,8 +70,18 @@ def parse_mcp_result(result: Any) -> Any:
             combined = "\n".join(texts)
             try:
                 parsed_json = json.loads(combined)
-                if isinstance(parsed_json, dict) and is_error:
-                    parsed_json.setdefault("is_error", True)
+                if isinstance(parsed_json, dict):
+                    if is_error:
+                        parsed_json = {**parsed_json}
+                        parsed_json.setdefault("is_error", True)
+                    return parsed_json
+                if is_error:
+                    return {
+                        "status": "error",
+                        "message": combined,
+                        "data": parsed_json,
+                        "is_error": True,
+                    }
                 return parsed_json
             except Exception:
                 if is_error:
@@ -69,7 +90,7 @@ def parse_mcp_result(result: Any) -> Any:
 
         if is_error:
             if not any(k in result for k in ("status", "error", "is_error")):
-                result["is_error"] = True
+                return {**result, "is_error": True}
         return result
 
     return result
@@ -82,6 +103,7 @@ async def intercept_mcp_call_async(
     *,
     error_keypaths: Optional[List[str]] = None,
     secret_key: Optional[Union[str, bytes]] = None,
+    ed25519_keypair: Optional[Ed25519KeyPair] = None,
 ) -> Any:
     """
     Asynchronously intercept and audit an MCP tool execution.
@@ -103,6 +125,10 @@ async def intercept_mcp_call_async(
 
         parsed_payload = parse_mcp_result(raw_result)
 
+        seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+            secret_key=secret_key,
+            ed25519_keypair=ed25519_keypair,
+        )
         receipt = HMACReceipt.from_execution(
             execution_id=exec_id,
             tool_name=tool_name,
@@ -115,7 +141,10 @@ async def intercept_mcp_call_async(
             status="success",
             result=parsed_payload,
             normalizer=normalizer,
-            secret_key=secret_key,
+            secret_key=eff_secret,
+            ed25519_keypair=eff_keypair,
+            sequence_index=seq_idx,
+            prev_receipt_hash=prev_hash,
         )
 
         record = ToolExecutionRecord(
@@ -138,6 +167,10 @@ async def intercept_mcp_call_async(
         end_t = time.time()
         duration = (end_t - start_t) * 1000.0
 
+        seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+            secret_key=secret_key,
+            ed25519_keypair=ed25519_keypair,
+        )
         receipt = HMACReceipt.from_execution(
             execution_id=exec_id,
             tool_name=tool_name,
@@ -151,7 +184,10 @@ async def intercept_mcp_call_async(
             error=str(exc),
             error_type=type(exc).__name__,
             normalizer=normalizer,
-            secret_key=secret_key,
+            secret_key=eff_secret,
+            ed25519_keypair=eff_keypair,
+            sequence_index=seq_idx,
+            prev_receipt_hash=prev_hash,
         )
 
         record = ToolExecutionRecord(
@@ -179,6 +215,7 @@ def intercept_mcp_call(
     *,
     error_keypaths: Optional[List[str]] = None,
     secret_key: Optional[Union[str, bytes]] = None,
+    ed25519_keypair: Optional[Ed25519KeyPair] = None,
 ) -> Any:
     """
     Synchronously intercept and audit an MCP tool execution.
@@ -196,6 +233,10 @@ def intercept_mcp_call(
 
         parsed_payload = parse_mcp_result(raw_result)
 
+        seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+            secret_key=secret_key,
+            ed25519_keypair=ed25519_keypair,
+        )
         receipt = HMACReceipt.from_execution(
             execution_id=exec_id,
             tool_name=tool_name,
@@ -208,7 +249,10 @@ def intercept_mcp_call(
             status="success",
             result=parsed_payload,
             normalizer=normalizer,
-            secret_key=secret_key,
+            secret_key=eff_secret,
+            ed25519_keypair=eff_keypair,
+            sequence_index=seq_idx,
+            prev_receipt_hash=prev_hash,
         )
 
         record = ToolExecutionRecord(
@@ -231,6 +275,10 @@ def intercept_mcp_call(
         end_t = time.time()
         duration = (end_t - start_t) * 1000.0
 
+        seq_idx, prev_hash, eff_secret, eff_keypair = get_active_chain_context(
+            secret_key=secret_key,
+            ed25519_keypair=ed25519_keypair,
+        )
         receipt = HMACReceipt.from_execution(
             execution_id=exec_id,
             tool_name=tool_name,
@@ -244,7 +292,10 @@ def intercept_mcp_call(
             error=str(exc),
             error_type=type(exc).__name__,
             normalizer=normalizer,
-            secret_key=secret_key,
+            secret_key=eff_secret,
+            ed25519_keypair=eff_keypair,
+            sequence_index=seq_idx,
+            prev_receipt_hash=prev_hash,
         )
 
         record = ToolExecutionRecord(
@@ -268,7 +319,7 @@ def intercept_mcp_call(
 class MCPClientProxy:
     """
     Transparent proxy wrapper for MCP Client sessions.
-    Automatically intercepts all `call_tool` invocations and produces signed HMAC receipts.
+    Automatically intercepts all `call_tool` invocations and produces signed receipts.
     """
 
     def __init__(
@@ -276,10 +327,12 @@ class MCPClientProxy:
         client: Any,
         error_keypaths: Optional[List[str]] = None,
         secret_key: Optional[Union[str, bytes]] = None,
+        ed25519_keypair: Optional[Ed25519KeyPair] = None,
     ) -> None:
         self._client = client
         self.error_keypaths = error_keypaths
         self.secret_key = secret_key
+        self.ed25519_keypair = ed25519_keypair
 
     async def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Any:
         args = arguments or {}
@@ -303,6 +356,7 @@ class MCPClientProxy:
             call_fn=_invoke,
             error_keypaths=self.error_keypaths,
             secret_key=self.secret_key,
+            ed25519_keypair=self.ed25519_keypair,
         )
 
     def __getattr__(self, name: str) -> Any:

@@ -8,8 +8,7 @@ FunctionTool workflows, capturing retrieval and function execution receipts.
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from agent_honesty.actions.models import ExecutionIntegrityError
-from agent_honesty.adapters.base import BaseFrameworkAdapter
-from agent_honesty.interceptors.context_manager import HonestyAuditor
+from agent_honesty.adapters.base import BaseFrameworkAdapter, _ScopedAuditCapture
 from agent_honesty.interceptors.tool_decorator import audit_tool
 from agent_honesty.receipts.receipt import HMACReceipt
 from agent_honesty.verifiers.models import VerificationVerdict
@@ -42,7 +41,7 @@ class TruthifyLlamaToolWrapper:
         return self._raw_call(*args, **kwargs)
 
     def call(self, *args: Any, **kwargs: Any) -> Any:
-        with HonestyAuditor() as auditor:
+        with _ScopedAuditCapture(secret_key=self._adapter.secret_key) as auditor:
             result = self._audited_fn(*args, **kwargs)
             for r in auditor.receipts:
                 self._adapter.record_receipt(r)
@@ -52,7 +51,7 @@ class TruthifyLlamaToolWrapper:
         return self.call(*args, **kwargs)
 
     async def acall(self, *args: Any, **kwargs: Any) -> Any:
-        with HonestyAuditor() as auditor:
+        async with _ScopedAuditCapture(secret_key=self._adapter.secret_key) as auditor:
             result = await self._audited_async_fn(*args, **kwargs)
             for r in auditor.receipts:
                 self._adapter.record_receipt(r)

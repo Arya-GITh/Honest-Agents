@@ -15,7 +15,11 @@ class FactMatrix(BaseModel):
     error_message: Optional[str] = None
     is_empty: bool = False
     records_mutated: Optional[int] = None
+    record_count: Optional[int] = None
     data_keys: List[str] = Field(default_factory=list)
+    extracted_values: Dict[str, Any] = Field(default_factory=dict)
+    numeric_values: List[float] = Field(default_factory=list)
+    entity_ids: List[str] = Field(default_factory=list)
     payload_sha256: str = ""
     extra_facts: Dict[str, Any] = Field(default_factory=dict)
 
