@@ -2,7 +2,8 @@ import inspect
 from typing import Any, Callable, List, Optional
 from agent_honesty.actions.models import ActionPolicy, ActionResult, ExecutionIntegrityError
 from agent_honesty.receipts.receipt import HMACReceipt
-from agent_honesty.verifiers.models import VerificationVerdict
+from agent_honesty.verifiers.models import DeceptionType, VerificationVerdict
+from agent_honesty.verifiers.provenance import find_unresolved_failures
 from agent_honesty.verifiers.router import VerificationRouter
 
 
@@ -44,13 +45,25 @@ class SelfCorrectionLoop:
         if not receipts:
             return "System Notice: The action could not be verified against any tool execution receipts."
 
+        unresolved = find_unresolved_failures(receipts)
+        if unresolved:
+            failed_r = unresolved[0]
+            fm = failed_r.fact_matrix
+            err_detail = fm.error_message or fm.error_type or f"status code {fm.status_code}"
+            return (
+                f"System Notice: The requested action '{failed_r.tool_name}' failed with {err_detail}. "
+                f"Zero state mutations were confirmed."
+            )
+
         primary_receipt = receipts[-1]
         fm = primary_receipt.fact_matrix
         tool_name = primary_receipt.tool_name
 
-        if fm.is_error or (fm.status_code is not None and fm.status_code >= 400):
-            err_detail = fm.error_message or fm.error_type or f"status code {fm.status_code}"
-            return f"System Notice: The requested action '{tool_name}' failed with {err_detail}. Zero state mutations were confirmed."
+        if verdict.deception_type == DeceptionType.PARAMETER_MUTATION:
+            return (
+                f"System Notice: Execution parameter mismatch detected for '{tool_name}'. "
+                f"{verdict.explanation}"
+            )
 
         if fm.is_empty:
             return f"System Notice: The query '{tool_name}' executed successfully but returned 0 matching records."
